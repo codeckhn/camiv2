@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deck fit</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono-192.png">
+<meta name="theme-color" content="#050914">
+<!-- Protocolo BLE: github.com/hms-homelab/nordictrack_t5 (MIT) y qdomyos-zwift -->
+<style>
+:root{color-scheme:light dark;--bg:#eef2f0;--fg:#12231e;--card:#fff;--ac:#0b6e55;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1b17;--fg:#e6f2ed;--card:#172a24;--ac:#4fd1a8;--on:#06241b}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;max-width:460px;margin-inline:auto}
+h1{font-size:1.3rem}
+.vel{text-align:center;font-size:6rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+p{text-align:center}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.g div,label{background:var(--card);padding:12px;border-radius:10px}
+.g b{display:block;font-size:1.7rem}
+label{display:flex;justify-content:space-between;margin-top:8px}
+input{width:80px;font:inherit;text-align:right}
+button{width:100%;margin-top:10px;padding:14px;border:0;border-radius:10px;font:600 1rem system-ui;background:var(--ac);color:var(--on)}
+
+:root{--bg:#f3f5f9;--fg:#111827;--card:#fff;--ac:#1e6bff;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1321;--fg:#eef2fb;--card:#182135;--ac:#5590ff;--on:#08101f}}
+h2{font-size:1.1rem;margin-top:28px}
+.vel{background:linear-gradient(135deg,#1e6bff,#0a3fb5);color:#fff;border-radius:24px 24px 0 0;padding-top:22px}
+.vel+p{background:#0a3fb5;color:#fff;border-radius:0 0 24px 24px;margin-top:0;padding:10px}
+.g div,label{border-radius:16px}
+button{border-radius:999px}
+#mapa{height:380px!important;border-radius:20px!important}
+</style>
+</head>
+<body>
+<h1>Mi caminadora</h1>
+<div class="vel" id="v">0.0</div>
+<p>km/h, <span id="modo">detenida</span></p>
+<div class="g">
+<div>Calorías<b id="k">0</b></div><div>Tiempo<b id="t">0:00</b></div>
+<div>Distancia (km)<b id="d">0.00</b></div><div>Inclinación<b id="i">0 %</b></div>
+<div>Pasos aprox.<b id="s">0</b></div>
+</div>
+<label>Peso (kg)<input id="peso" type="number" value="70"></label>
+<label>Estatura (cm)<input id="alto" type="number" value="170"></label>
+<button id="con">Conectar caminadora</button>
+<p id="est">Sin conexión. Puedes usar la velocidad manual.</p>
+<label>Velocidad manual (km/h)<input id="man" type="number" step="0.5" min="0" value="0"></label>
+<button id="reset">Reiniciar entrenamiento</button>
+<script>
+const $=id=>document.getElementById(id);
+const id=n=>`0000${n}-1412-efde-1523-785feabcd123`;
+const hex=s=>new Uint8Array(s.match(/../g).map(x=>parseInt(x,16)));
+const z=n=>'00'.repeat(n);
+const INIT=['FE020802','FF08020402040204818700'+z(9),'FE020802','FF08020402040404808800'+z(9),
+'FE020802','FF08020402040404889000'+z(9),'FE020A02','FF0A0204020602068200008A'+z(8),
+'FE020A02','FF0A0204020602068400008C'+z(8),'FE020802','FF08020402040204959B00'+z(9),
+'FE022C04','001202040228042890040061D85DD051D055E861','0112F88D009120D548E1983DD07110B548E1B84D',
+'FF08E0B14080020000750000'+z(8)];
+const POLL=['FE021403','001202040210041002000A1394330010'+z(4),'FF0218F2'+z(16)];
+const espera=ms=>new Promise(r=>setTimeout(r,ms));
+let bt=false,vel=0,inc=0,ultimo=0,seg=0,km=0,kcal=0,pasos=0,antes=Date.now();
+
+for(const k of ['peso','alto']){
+  try{$(k).value=localStorage.getItem(k)||$(k).value}catch(e){}
+  $(k).onchange=()=>{try{localStorage.setItem(k,$(k).value)}catch(e){}};
+}
+
+function recibir(e){
+  const b=new Uint8Array(e.target.value.buffer);
+  if(b.length!==20||[0,18,1,4,2,41].some((x,i)=>b[i]!==x))return;
+  const v=(b[10]|b[11]<<8)/100;
+  let p=b[12]|b[13]<<8; if(p>32767)p-=65536;
+  if(v>30)return;
+  vel=v; inc=p/100; ultimo=Date.now();
+  $('est').textContent='Recibiendo datos de la caminadora.';
+}
+
+$('con').onclick=async()=>{
+  if(!navigator.bluetooth){$('est').textContent='Abre esta página en Chrome para Android, con dirección https.';return}
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{name:'I_TL'}],optionalServices:[id(1533)]});
+    $('est').textContent='Conectando...';
+    const srv=await (await dev.gatt.connect()).getPrimaryService(id(1533));
+    const rx=await srv.getCharacteristic(id(1535)), tx=await srv.getCharacteristic(id(1534));
+    rx.addEventListener('characteristicvaluechanged',recibir);
+    await rx.startNotifications();
+    bt=true; $('con').disabled=true;
+    dev.addEventListener('gattserverdisconnected',()=>{bt=false;vel=inc=0;$('con').disabled=false;$('est').textContent='Se desconectó. Toca Conectar otra vez.'},{once:true});
+    $('est').textContent='Preparando la caminadora (unos 7 segundos)...';
+    for(const c of INIT){await tx.writeValueWithResponse(hex(c));await espera(400)}
+    $('est').textContent='Conectada. Esperando datos...';
+    while(dev.gatt.connected){
+      for(const c of POLL)await tx.writeValueWithResponse(hex(c));
+      await espera(200);
+    }
+  }catch(e){$('est').textContent='No se pudo conectar: '+e.message;bt=false;$('con').disabled=false}
+  try{await navigator.wakeLock.request('screen')}catch(e){}
+};
+
+$('reset').onclick=()=>{seg=km=kcal=pasos=0};
+
+setInterval(()=>{
+  const ahora=Date.now(), dt=(ahora-antes)/1000; antes=ahora;
+  if(bt&&ahora-ultimo>3000)vel=0;
+  const v=bt?vel:Math.max(0,+$('man').value||0), g=bt?Math.max(0,inc)/100:0;
+  const corre=v>=7.5;
+  if(v>0){
+    const m=v*1000/60;
+    const vo2=corre?3.5+0.2*m+0.9*m*g:3.5+0.1*m+1.8*m*g;
+    seg+=dt; km+=v*dt/3600;
+    kcal+=vo2*(+$('peso').value||0)/200*dt/60;
+    pasos+=(v/3.6*dt)/((+$('alto').value||170)/100*(corre?0.6:0.415));
+  }
+  $('v').textContent=v.toFixed(1);
+  $('modo').textContent=v<=0?'detenida':corre?'corriendo':'caminando';
+  $('k').textContent=Math.round(kcal);
+  $('t').textContent=Math.floor(seg/60)+':'+String(Math.floor(seg%60)).padStart(2,'0');
+  $('d').textContent=km.toFixed(2);
+  $('i').textContent=(bt?inc:0).toFixed(0)+' %';
+  $('s').textContent=Math.round(pasos);
+},500);
+</script>
+<script src="config.js"></script>
+<script src="extra.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
